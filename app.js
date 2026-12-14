@@ -1,6 +1,6 @@
 // ====== KONFIGURASI SUPABASE (WAJIB DIISI) ======
-const SUPABASE_URL = "https://GANTI-PROJECT-ANDA.supabase.co";
-const SUPABASE_ANON_KEY = "GANTI-DENGAN-ANON-KEY";
+const SUPABASE_URL = "https://ujxysfykezjrmgjlqzdd.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_Ucy90bXuembXgkbstUbKqw_AxDETkYW";
 const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 // ====== UTILITAS ======
