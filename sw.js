@@ -1,5 +1,5 @@
 // Ubah angka versi ini setiap kali mengubah style.css / app.js agar pengguna mendapat versi baru
-const CACHE = "barber-v1";
+const CACHE = "barber-v2";
 const ASSETS = ["./", "./index.html", "./style.css", "./app.js", "./manifest.json"];
 
 self.addEventListener("install", (e) => {
