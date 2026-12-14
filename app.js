@@ -7,7 +7,7 @@ const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const rp = (n) => "Rp " + Number(n || 0).toLocaleString("id-ID");
-const todayISO = () => new Date().toLocaleDateString("sv-SE"); // format YYYY-MM-DD, zona waktu lokal
+const todayISO = () => new Date().toLocaleDateString("sv-SE");
 
 function waLink(phone, text) {
   let p = String(phone).replace(/\D/g, "");
@@ -29,30 +29,62 @@ async function run(promise) {
   return data;
 }
 
-// Dipakai antar-view: booking yang dipilih dari Jadwal lalu dibuka di Kasir
-let pendingBookingId = null;
+// ====== LOGIN & PERAN ======
+let profile = null; // { nama, peran } hanya untuk admin/kasir yang sudah login
 
-// ====== NAVIGASI ======
+const isSuper = () => profile?.peran === "super_admin";
+const isStaff = () => profile !== null;
+
+async function loadProfile() {
+  const { data: { session } } = await db.auth.getSession();
+  if (!session) {
+    profile = null;
+    return;
+  }
+  const row = await run(
+    db.from("profiles").select("nama, peran").eq("id", session.user.id).maybeSingle()
+  );
+  if (!row) {
+    profile = null;
+    toast("Akun ini belum terdaftar sebagai admin.");
+    await db.auth.signOut();
+    return;
+  }
+  profile = row;
+}
+
+// ====== NAVIGASI & AKSES ======
 const NAV = [
-  { id: "booking", label: "Booking", icon: "📅" },
-  { id: "jadwal", label: "Jadwal", icon: "🗓️" },
-  { id: "layanan", label: "Layanan", icon: "💈" },
-  { id: "kasir", label: "Kasir", icon: "💳" },
-  { id: "riwayat", label: "Riwayat", icon: "👤" },
-  { id: "stok", label: "Stok", icon: "📦" },
+  { id: "booking", label: "Booking", icon: "📅", akses: "publik" },
+  { id: "jadwal", label: "Jadwal", icon: "🗓️", akses: "staff" },
+  { id: "layanan", label: "Layanan", icon: "💈", akses: "super" },
+  { id: "kasir", label: "Kasir", icon: "💳", akses: "staff" },
+  { id: "riwayat", label: "Riwayat", icon: "👤", akses: "staff" },
+  { id: "stok", label: "Stok", icon: "📦", akses: "staff" },
 ];
 
+function bolehLihat(akses) {
+  if (akses === "publik") return true;
+  if (akses === "staff") return isStaff();
+  if (akses === "super") return isSuper();
+  return false;
+}
+
 function renderNav(active) {
-  $("#bottomnav").innerHTML = NAV.map(
-    (n) => `<a href="#${n.id}" class="${n.id === active ? "active" : ""}"><span>${n.icon}</span>${n.label}</a>`
-  ).join("");
+  const items = NAV.filter((n) => bolehLihat(n.akses));
+  if (!isStaff()) items.push({ id: "login", label: "Admin", icon: "🔐" });
+  const cls = (id) => (id === active ? "active" : "");
+  $("#bottomnav").innerHTML = items
+    .map((n) => `<a href="#${n.id}" class="${cls(n.id)}"><span>${n.icon}</span>${n.label}</a>`)
+    .join("");
   $("#sidebar").innerHTML =
     `<div class="side-title">Barber Shop</div>` +
-    NAV.map((n) => `<a href="#${n.id}" class="${n.id === active ? "active" : ""}">${n.icon} ${n.label}</a>`).join("");
+    items.map((n) => `<a href="#${n.id}" class="${cls(n.id)}">${n.icon} ${n.label}</a>`).join("");
 }
 
 const views = {
   booking: viewBooking,
+  login: viewLogin,
   jadwal: viewJadwal,
   layanan: viewLayanan,
   kasir: viewKasir,
@@ -60,9 +92,22 @@ const views = {
   stok: viewStok,
 };
 
+const AKSES = {
+  booking: "publik",
+  login: "publik",
+  jadwal: "staff",
+  layanan: "super",
+  kasir: "staff",
+  riwayat: "staff",
+  stok: "staff",
+};
+
 async function route() {
-  const id = location.hash.slice(1) || "booking";
-  const name = views[id] ? id : "booking";
+  let name = location.hash.slice(1) || "booking";
+  if (!views[name]) name = "booking";
+  if (name === "login" && isStaff()) name = "jadwal";
+  if (!bolehLihat(AKSES[name])) name = isStaff() ? "jadwal" : "login";
+
   renderNav(name);
   $("#view").innerHTML = `<p class="muted">Memuat...</p>`;
   try {
@@ -70,6 +115,20 @@ async function route() {
   } catch (e) {
     $("#view").innerHTML = `<div class="card error">Gagal memuat data: ${esc(e.message)}</div>`;
   }
+}
+
+// ====== VIEW: LOGIN ADMIN ======
+async function viewLogin() {
+  $("#view").innerHTML = `
+    <section class="card">
+      <h2>Masuk Admin</h2>
+      <p class="muted">Khusus super admin dan kasir.</p>
+      <form id="loginForm" class="form">
+        <input name="email" type="email" placeholder="Email" required />
+        <input name="password" type="password" placeholder="Password" required />
+        <button class="btn" type="submit">Masuk</button>
+      </form>
+    </section>`;
 }
 
 // ====== VIEW: BOOKING (pelanggan) ======
@@ -94,7 +153,7 @@ async function viewBooking() {
     ${services.length ? "" : `<div class="empty">Belum ada layanan yang tersedia.</div>`}`;
 }
 
-// ====== VIEW: JADWAL (admin) ======
+// ====== VIEW: JADWAL (staff) ======
 async function viewJadwal(tgl = todayISO()) {
   const rows = await run(
     db.from("bookings").select("*, layanan:services(nama)").eq("tanggal", tgl).order("jam")
@@ -130,7 +189,7 @@ async function viewJadwal(tgl = todayISO()) {
   $("#tglJadwal").onchange = (e) => viewJadwal(e.target.value);
 }
 
-// ====== VIEW: LAYANAN & HARGA (admin) ======
+// ====== VIEW: LAYANAN & HARGA (super admin) ======
 async function viewLayanan() {
   const list = await run(db.from("services").select("*").order("nama"));
   $("#view").innerHTML = `
@@ -158,7 +217,7 @@ async function viewLayanan() {
     </section>`;
 }
 
-// ====== VIEW: KASIR (admin) ======
+// ====== VIEW: KASIR (staff) ======
 async function viewKasir() {
   const [services, bookings] = await Promise.all([
     run(db.from("services").select("*").eq("aktif", true).order("nama")),
@@ -192,7 +251,7 @@ async function viewKasir() {
     </section>`;
 }
 
-// ====== VIEW: RIWAYAT (admin) ======
+// ====== VIEW: RIWAYAT (staff, hanya lihat) ======
 async function viewRiwayat() {
   const rows = await run(
     db.from("transactions").select("*").order("created_at", { ascending: false }).limit(200)
@@ -223,7 +282,7 @@ async function viewRiwayat() {
   $("#cari").oninput = (e) => draw(e.target.value);
 }
 
-// ====== VIEW: STOK PRODUK (admin) ======
+// ====== VIEW: STOK PRODUK (staff; hapus hanya super admin) ======
 async function viewStok() {
   const list = await run(db.from("products").select("*").order("nama"));
   $("#view").innerHTML = `
@@ -249,7 +308,7 @@ async function viewStok() {
           <div class="actions">
             <button class="btn-ghost" data-action="stokAdj" data-id="${p.id}" data-delta="-1">−</button>
             <button class="btn-ghost" data-action="stokAdj" data-id="${p.id}" data-delta="1">+</button>
-            <button class="btn-danger" data-action="delProduct" data-id="${p.id}">Hapus</button>
+            ${isSuper() ? `<button class="btn-danger" data-action="delProduct" data-id="${p.id}">Hapus</button>` : ""}
           </div>
         </div>`;
       }).join("") : `<div class="empty">Belum ada produk. Tambahkan produk pertama Anda.</div>`}
@@ -257,6 +316,8 @@ async function viewStok() {
 }
 
 // ====== AKSI TOMBOL (delegasi klik) ======
+let pendingBookingId = null;
+
 const actions = {
   async toggleService({ id, aktif }) {
     await run(db.from("services").update({ aktif: aktif !== "true" }).eq("id", id));
@@ -300,12 +361,20 @@ $("#view").addEventListener("click", async (e) => {
 
 // ====== FORM (delegasi submit) ======
 const forms = {
+  async loginForm(form) {
+    const f = Object.fromEntries(new FormData(form));
+    const { error } = await db.auth.signInWithPassword({ email: f.email, password: f.password });
+    if (error) {
+      throw new Error(error.message.includes("Invalid") ? "Email atau password salah." : error.message);
+    }
+    // Hasil login diproses oleh onAuthStateChange di bawah
+  },
+
   async bookForm(form) {
     const f = Object.fromEntries(new FormData(form));
-    const taken = await run(
-      db.from("bookings").select("id").eq("tanggal", f.tanggal).eq("jam", f.jam).neq("status", "batal")
-    );
-    if (taken.length) return toast("Jam tersebut sudah terisi, pilih jam lain.");
+    // Cek jam lewat fungsi database, tanpa membuka data booking orang lain
+    const sudahTerisi = await run(db.rpc("jam_terisi", { p_tgl: f.tanggal, p_jam: f.jam }));
+    if (sudahTerisi) return toast("Jam tersebut sudah terisi, pilih jam lain.");
     await run(db.from("bookings").insert({
       nama: f.nama, telepon: f.telepon, layanan_id: f.layanan_id, tanggal: f.tanggal, jam: f.jam,
     }));
@@ -410,6 +479,25 @@ $("#installBtn").onclick = async () => {
   $("#installBtn").classList.add("hidden");
 };
 
+// ====== TOMBOL KELUAR ======
+const logoutBtn = document.createElement("button");
+logoutBtn.id = "logoutBtn";
+logoutBtn.className = "btn-ghost hidden";
+logoutBtn.onclick = async () => {
+  await db.auth.signOut();
+  location.hash = "booking";
+};
+document.querySelector(".top-actions").prepend(logoutBtn);
+
+function updateTopbar() {
+  if (isStaff()) {
+    logoutBtn.textContent = `Keluar (${profile.nama})`;
+    logoutBtn.classList.remove("hidden");
+  } else {
+    logoutBtn.classList.add("hidden");
+  }
+}
+
 // ====== INISIALISASI ======
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js");
@@ -417,4 +505,18 @@ if ("serviceWorker" in navigator) {
 window.addEventListener("hashchange", route);
 initTheme();
 updateNet();
-route();
+
+// Dipanggil saat halaman dibuka, lalu setiap kali login atau logout.
+// setTimeout dipakai agar pemanggilan auth tidak terjadi di dalam listener auth.
+db.auth.onAuthStateChange(() => {
+  setTimeout(async () => {
+    try {
+      await loadProfile();
+    } catch (e) {
+      profile = null;
+      toast(e.message);
+    }
+    updateTopbar();
+    route();
+  }, 0);
+});
